@@ -126,6 +126,32 @@ func isTrackingParam(param string) bool {
 	return trackingParams[param]
 }
 
+// isTrackingQueryParam reports whether a raw "key=value" pair of a query string is a tracking parameter.
+func isTrackingQueryParam(rawParam, feedHostname, siteHostname string) bool {
+	// Some websites separate parameters with semicolons: the pair may hold more than the tracker.
+	if strings.Contains(rawParam, ";") {
+		return false
+	}
+
+	rawKey, rawValue, _ := strings.Cut(rawParam, "=")
+	key, err := url.QueryUnescape(rawKey)
+	if err != nil {
+		return false
+	}
+
+	key = strings.ToLower(key)
+	if isTrackingParam(key) {
+		return true
+	}
+
+	if trackingParamsOutbound[key] {
+		value, err := url.QueryUnescape(rawValue)
+		return err == nil && (value == feedHostname || value == siteHostname)
+	}
+
+	return false
+}
+
 func RemoveTrackingParameters(parsedFeedURL, parsedSiteURL, parsedInputUrl *url.URL) (string, error) {
 	if parsedFeedURL == nil || parsedSiteURL == nil || parsedInputUrl == nil {
 		return "", errors.New("urlcleaner: one of the URLs is nil")
@@ -135,30 +161,19 @@ func RemoveTrackingParameters(parsedFeedURL, parsedSiteURL, parsedInputUrl *url.
 		return parsedInputUrl.String(), nil
 	}
 
-	queryParams := parsedInputUrl.Query()
-	hasTrackers := false
 	feedHostname := parsedFeedURL.Hostname()
 	siteHostname := parsedSiteURL.Hostname()
+	hasTrackers := false
 
-	// Remove tracking parameters
-	for param := range queryParams {
-		lowerParam := strings.ToLower(param)
-
-		if isTrackingParam(lowerParam) {
-			queryParams.Del(param)
+	// Edit the raw query so the other parameters keep their order and encoding.
+	var params []string
+	for param := range strings.SplitSeq(parsedInputUrl.RawQuery, "&") {
+		if isTrackingQueryParam(param, feedHostname, siteHostname) {
 			hasTrackers = true
 			continue
 		}
-
-		if trackingParamsOutbound[lowerParam] {
-			// handle duplicate parameters like ?a=b&a=c&a=d…
-			for _, value := range queryParams[param] {
-				if value == feedHostname || value == siteHostname {
-					queryParams.Del(param)
-					hasTrackers = true
-					break
-				}
-			}
+		if param != "" {
+			params = append(params, param)
 		}
 	}
 
@@ -167,8 +182,7 @@ func RemoveTrackingParameters(parsedFeedURL, parsedSiteURL, parsedInputUrl *url.
 		return parsedInputUrl.String(), nil
 	}
 
-	parsedInputUrl.RawQuery = queryParams.Encode()
-	cleanedURL := strings.TrimSuffix(parsedInputUrl.String(), "?")
+	parsedInputUrl.RawQuery = strings.Join(params, "&")
 
-	return cleanedURL, nil
+	return parsedInputUrl.String(), nil
 }
